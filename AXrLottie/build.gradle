@@ -164,7 +164,7 @@ afterEvaluate {
 
                 groupId = 'com.beeper'
                 artifactId = 'axrlottie'
-                version = '1.4.0-1'
+                version = '1.4.0-2'
             }
         }
 

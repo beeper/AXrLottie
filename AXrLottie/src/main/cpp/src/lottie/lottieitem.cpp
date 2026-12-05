@@ -86,14 +86,14 @@ static bool trimProp(rlottie::Property prop)
 static constexpr int    kMaxLayerDepth = 32;      // precomp nesting-depth limit
 static constexpr size_t kMaxLayerNodes = 100000;  // global render-node budget
 
-// Global weighted-cost budget shared across a whole composition's shape /
-// repeater content tree. Each constructed content node (group, paint,
-// repeater copy) charges at least 1 unit, and point-heavy shapes (polystar,
-// custom path) charge their actual point count. This bounds the
-// copies x points-per-shape amplification a repeater can produce, and also
-// bounds nested repeaters (repeater whose content contains another
-// repeater), since every copy at every nesting level draws from the same
-// shared budget.
+// Global weighted-cost budget shared across a whole composition. Only content
+// a repeater copies is charged: every copy after the first charges at least 1
+// unit for its group wrapper, and the content inside it charges 1 unit per
+// node, or its point count for point-heavy shapes (polystar, custom path).
+// This bounds the copies x points-per-shape amplification a repeater can
+// produce, and also bounds nested repeaters (repeater whose content contains
+// another repeater), since every copy at every nesting level draws from the
+// same shared budget. Content that is not copied by a repeater is not charged.
 static constexpr size_t kMaxShapeContentBudget = 15000;
 
 static renderer::Layer *createLayerItem(model::Layer *layerData,
@@ -866,13 +866,14 @@ static size_t contentItemCost(model::Object *contentData)
 
 static renderer::Object *createContentItem(model::Object *contentData,
                                            VArenaAlloc *  allocator,
-                                           size_t &       contentBudget)
+                                           size_t &       contentBudget,
+                                           bool           amplified)
 {
     switch (contentData->type()) {
     case model::Object::Type::Group: {
         return allocator->make<renderer::Group>(
             static_cast<model::Group *>(contentData), allocator,
-            contentBudget);
+            contentBudget, amplified);
     }
     case model::Object::Type::Rect: {
         return allocator->make<renderer::Rect>(
@@ -1045,14 +1046,14 @@ bool renderer::Stroke::resolveKeyPath(LOTKeyPath &keyPath, uint32_t depth,
 }
 
 renderer::Group::Group(model::Group *data, VArenaAlloc *allocator,
-                       size_t &contentBudget)
+                       size_t &contentBudget, bool amplified)
     : mModel(data)
 {
-    addChildren(data, allocator, contentBudget);
+    addChildren(data, allocator, contentBudget, amplified);
 }
 
 void renderer::Group::addChildren(model::Group *data, VArenaAlloc *allocator,
-                                  size_t &contentBudget)
+                                  size_t &contentBudget, bool amplified)
 {
     if (!data) return;
 
@@ -1062,15 +1063,17 @@ void renderer::Group::addChildren(model::Group *data, VArenaAlloc *allocator,
     // as lottie model keeps it in front-to-back order.
     for (auto it = data->mChildren.crbegin(); it != data->mChildren.rend();
          ++it) {
-        size_t cost = contentItemCost(*it);
-        if (cost > contentBudget) {
-            vWarning << "Max shape content budget ("
-                     << kMaxShapeContentBudget << ") exceeded, dropping content item";
-            continue;
+        if (amplified) {
+            size_t cost = contentItemCost(*it);
+            if (cost > contentBudget) {
+                vWarning << "Max shape content budget ("
+                         << kMaxShapeContentBudget << ") exceeded, dropping content item";
+                continue;
+            }
+            contentBudget -= cost;
         }
-        contentBudget -= cost;
 
-        auto content = createContentItem(*it, allocator, contentBudget);
+        auto content = createContentItem(*it, allocator, contentBudget, amplified);
         if (content) {
             mContents.push_back(content);
         }
@@ -1594,15 +1597,17 @@ renderer::Repeater::Repeater(model::Repeater *data, VArenaAlloc *allocator,
 
 
     for (int i = 0; i < maxCopies; i++) {
-        if (contentBudget == 0) {
-            vWarning << "Max shape content budget (" << kMaxShapeContentBudget
-                     << ") exceeded, clamping repeater copies to " << i;
-            break;
+        if (i > 0) {
+            if (contentBudget == 0) {
+                vWarning << "Max shape content budget (" << kMaxShapeContentBudget
+                         << ") exceeded, clamping repeater copies to " << i;
+                break;
+            }
+            --contentBudget;  // charge for this copy's own group wrapper
         }
-        --contentBudget;  // charge for this copy's own group wrapper
 
         auto content = allocator->make<renderer::Group>(
-            mRepeaterData->content(), allocator, contentBudget);
+            mRepeaterData->content(), allocator, contentBudget, i > 0);
         // content->setParent(this);
         mContents.push_back(content);
     }

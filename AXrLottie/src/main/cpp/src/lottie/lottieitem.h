@@ -381,9 +381,9 @@ class Group : public Object {
 public:
     Group() = default;
     explicit Group(model::Group *data, VArenaAlloc *allocator,
-                   size_t &contentBudget);
+                   size_t &contentBudget, bool amplified = false);
     void addChildren(model::Group *data, VArenaAlloc *allocator,
-                     size_t &contentBudget);
+                     size_t &contentBudget, bool amplified = false);
     void update(int frameNo, const VMatrix &parentMatrix, float parentAlpha,
                 const DirtyFlag &flag) override;
     void applyTrim();
