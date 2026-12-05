@@ -1,7 +1,6 @@
 name: Publish
 
 on:
-  workflow_dispatch:
   push:
     tags:
       - 'axrlottie-*'
@@ -19,8 +18,14 @@ jobs:
         with:
           distribution: temurin
           java-version: 17
-      - name: Install CMake 3.22.1
-        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "cmake;3.22.1"
+      - name: Check the tag matches the version
+        run: |
+          version=$(sed -n "s/^ *version = '\(.*\)'$/\1/p" AXrLottie/build.gradle)
+          test "$GITHUB_REF_NAME" = "axrlottie-$version"
+      - name: Install the SDK packages
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "cmake;3.22.1" "ndk;28.1.13356709" "platforms;android-32"
       - name: Publish
         env:
           GITHUB_USERNAME: ${{ github.actor }}

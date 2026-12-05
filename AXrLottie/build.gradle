@@ -173,8 +173,8 @@ afterEvaluate {
                 name = "GitHubPackages"
                 url = uri("https://maven.pkg.github.com/beeper/AXrLottie")
                 credentials {
-                    username = System.getenv("GITHUB_USERNAME") ?: providers.gradleProperty("githubUsername")
-                    password = System.getenv("GITHUB_TOKEN") ?: providers.gradleProperty("githubPassword")
+                    username = System.getenv("GITHUB_USERNAME") ?: providers.gradleProperty("githubUsername").orNull
+                    password = System.getenv("GITHUB_TOKEN") ?: providers.gradleProperty("githubPassword").orNull
                 }
             }
         }

@@ -852,7 +852,12 @@ static size_t contentItemCost(model::Object *contentData)
         if (data->mShape.isStatic()) {
             return std::max<size_t>(1, data->mShape.value().mPoints.size());
         }
-        return size_t(kMaxPolyPoints);
+        size_t points = 1;
+        for (const auto &frame : data->mShape.animation().frames_) {
+            points = std::max({points, frame.value_.start_.mPoints.size(),
+                               frame.value_.end_.mPoints.size()});
+        }
+        return points;
     }
     default:
         return 1;

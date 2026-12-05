@@ -59,7 +59,6 @@
 
 #include "lottiemodel.h"
 #include "rapidjson/document.h"
-#include "zip/zip.h"
 
 RAPIDJSON_DIAG_PUSH
 #ifdef __GNUC__
@@ -2533,51 +2532,6 @@ public:
 
 #endif
 
-static char* uncompressZip(const char * str, size_t length)
-{
-    auto zip = zip_stream_open(str, length, 0, 'r');
-    if (!zip) {
-        vCritical << "Failed to unzip dotLottie: read fail!";
-        return nullptr;
-    }
-
-    // Read a representative animation
-    if (zip_entry_openbyindex(zip, 1)) {
-        vCritical << "Failed to unzip dotLottie: open by index fail!";
-        zip_stream_close(zip);
-        return nullptr;
-    }
-
-    char* buf = nullptr;
-    size_t bufSize;
-    zip_entry_read(zip, (void**)&buf, &bufSize);
-
-    zip_entry_close(zip);
-    zip_stream_close(zip);
-
-    if (buf == nullptr || bufSize == 0) {
-        vCritical << "Failed to unzip dotLottie: buffer is empty!";
-        return nullptr;
-    }
-
-    char* terminatedBuf = static_cast<char*>(realloc(buf, bufSize + 1));
-    if (!terminatedBuf) {
-        free(buf);
-        vCritical << "Failed to unzip dotLottie: failed to allocate!";
-        return nullptr;
-    }
-
-    terminatedBuf[bufSize] = '\0';
-    return terminatedBuf;
-}
-
-static bool checkDotLottie(const char * str)
-{
-    //check the .Lottie signature.
-    if (str[0] == 0x50 && str[1] == 0x4B && str[2] == 0x03 && str[3] == 0x04) return true;
-    else return false;
-}
-
 std::shared_ptr<model::Composition> parseImpl(char* input,
                                               std::string dir_path,
                                               model::ColorFilter filter)
@@ -2609,21 +2563,7 @@ std::shared_ptr<model::Composition> model::parse(char *             str,
                                                  std::string        dir_path,
                                                  model::ColorFilter filter)
 {
-    auto input = str;
-
-    auto dotLottie = checkDotLottie(str);
-    if (dotLottie) {
-        input = uncompressZip(str, length);
-        if (!input) {
-            vWarning << "Failed to decompress .lottie archive.";
-            return {};
-        }
-    }
-
-    auto result = parseImpl(input, std::move(dir_path), std::move(filter));
-
-    if (dotLottie) free(input);
-    return result;
+    return parseImpl(str, std::move(dir_path), std::move(filter));
 }
 
 RAPIDJSON_DIAG_POP
