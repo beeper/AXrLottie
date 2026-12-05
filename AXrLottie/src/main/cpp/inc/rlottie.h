@@ -265,7 +265,7 @@ using MarkerList = std::vector<std::tuple<std::string, int , int>>;
  *  start frame and duration of that segment.
  */
 
-using LayerInfoList = std::vector<std::tuple<std::string, int , int>>;
+using LayerInfoList = std::vector<std::tuple<std::string, int , int, int>>;
 
 
 using ColorFilter = std::function<void(float &r , float &g, float &b)>;
@@ -449,7 +449,7 @@ public:
     const MarkerList& markers() const;
 
     /**
-     *  @brief Returns Layer information{name, inFrame, outFrame} of all the child layers  of the composition.
+     *  @brief Returns Layer information{name, inFrame, outFrame, type} of all the child layers  of the composition.
      *
      *
      *  @return List of Layer Information of the Composition.

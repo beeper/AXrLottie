@@ -50,7 +50,7 @@ constexpr int kMaxModelTreeDepth = 32;
 
 using Marker = std::tuple<std::string, int, int>;
 
-using LayerInfo = Marker;
+using LayerInfo = std::tuple<std::string, int, int, int>;
 
 template <typename T>
 inline T lerp(const T &start, const T &end, float t)
@@ -703,7 +703,7 @@ public:
     bool    autoOrient() const noexcept { return mAutoOrient; }
     int     timeRemap(int frameNo) const;
     VSize   layerSize() const { return mLayerSize; }
-    bool    precompLayer() const { return mLayerType == Type::Precomp; }
+    bool    precompLayer() const { return true; }
     VMatrix matrix(int frameNo) const
     {
         return mTransform ? mTransform->matrix(frameNo, autoOrient())

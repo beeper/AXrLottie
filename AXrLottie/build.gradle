@@ -1,9 +1,11 @@
 plugins {
     id 'com.android.library'
+    id 'maven-publish'
 }
 
 android {
     compileSdkVersion 32
+    ndkVersion '28.1.13356709'
 
     defaultConfig {
         minSdkVersion 16
@@ -13,7 +15,7 @@ android {
         consumerProguardFiles "consumer-rules.pro"
         externalNativeBuild {
             cmake {
-                arguments "-DANDROID_ARM_NEON=OFF", "-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON"
+                arguments "-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON"
                 cppFlags "-std=c++14"
             }
         }
@@ -29,6 +31,7 @@ android {
     externalNativeBuild {
         cmake {
             path "src/main/cpp/CMakeLists.txt"
+            version "3.22.1"
         }
     }
 
@@ -40,6 +43,12 @@ android {
     }
     
     namespace 'com.aghajari.rlottie'
+
+    publishing {
+        singleVariant('release') {
+            withSourcesJar()
+        }
+    }
 }
 
 dependencies {
@@ -146,3 +155,28 @@ dependencies {
 //        }
 //    }
 //}
+
+afterEvaluate {
+    publishing {
+        publications {
+            release(MavenPublication) {
+                from components.release
+
+                groupId = 'com.beeper'
+                artifactId = 'axrlottie'
+                version = '1.4.0-1'
+            }
+        }
+
+        repositories {
+            maven {
+                name = "GitHubPackages"
+                url = uri("https://maven.pkg.github.com/beeper/AXrLottie")
+                credentials {
+                    username = System.getenv("GITHUB_USERNAME") ?: providers.gradleProperty("githubUsername")
+                    password = System.getenv("GITHUB_TOKEN") ?: providers.gradleProperty("githubPassword")
+                }
+            }
+        }
+    }
+}
