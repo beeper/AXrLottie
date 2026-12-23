@@ -107,6 +107,8 @@ public:
 
     void release_surface(VBitmap &surface) { mCache.push_back(surface); }
 
+    int mRenderDepth{0};
+
 private:
     std::vector<VBitmap> mCache;
 };
@@ -171,7 +173,7 @@ public:
  */
 class LayerMask {
 public:
-    explicit LayerMask(model::Layer *layerData);
+    LayerMask(model::Layer *layerData, size_t &contentBudget);
     void update(int frameNo, const VMatrix &parentMatrix, float parentAlpha,
                 const DirtyFlag &flag);
     bool isStatic() const { return mStatic; }
@@ -207,13 +209,14 @@ private:
     VArenaAlloc                         mAllocator{2048};
     int                                 mCurFrameNo;
     bool                                mKeepAspectRatio{true};
+    bool                                mHasDynamicValue{false};
 };
 
 class Layer {
 public:
     virtual ~Layer() = default;
     Layer &operator=(Layer &&) noexcept = delete;
-    Layer(model::Layer *layerData);
+    Layer(model::Layer *layerData, size_t &contentBudget);
     int          id() const { return mLayerData->id(); }
     int          parentId() const { return mLayerData->parentId(); }
     void         setParentLayer(Layer *parent) { mParentLayer = parent; }
@@ -222,6 +225,7 @@ public:
     virtual void update(int frameNo, const VMatrix &parentMatrix,
                         float parentAlpha);
     VMatrix      matrix(int frameNo) const;
+    VMatrix      matrix(int frameNo, int depth) const;
     void         preprocess(const VRect &clip);
     virtual DrawableList renderList() { return {}; }
     virtual void         render(VPainter *painter, const VRle &mask,
@@ -239,8 +243,8 @@ public:
     std::vector<LOTMask> &       cmasks() { return mCApiData->mMasks; }
     std::vector<LOTNode *> &     cnodes() { return mCApiData->mCNodeList; }
     const char *                 name() const { return mLayerData->name(); }
-    virtual bool                 resolveKeyPath(LOTKeyPath &keyPath, uint32_t depth,
-                                                LOTVariant &value);
+    virtual bool resolveKeyPath(LOTKeyPath &keyPath, uint32_t depth,
+                                LOTVariant &value);
 
 protected:
     virtual void   preprocessStage(const VRect &clip) = 0;
@@ -270,7 +274,8 @@ protected:
 
 class CompLayer final : public Layer {
 public:
-    explicit CompLayer(model::Layer *layerData, VArenaAlloc *allocator);
+    CompLayer(model::Layer *layerData, VArenaAlloc *allocator, int depth,
+              size_t &nodeBudget, size_t &contentBudget, size_t &paintBudget);
 
     void render(VPainter *painter, const VRle &mask, const VRle &matteRle,
                 SurfaceCache &cache) final;
@@ -296,7 +301,7 @@ private:
 
 class SolidLayer final : public Layer {
 public:
-    explicit SolidLayer(model::Layer *layerData);
+    SolidLayer(model::Layer *layerData, size_t &contentBudget);
     void         buildLayerNode() final;
     DrawableList renderList() final;
 
@@ -314,11 +319,14 @@ class Group;
 
 class ShapeLayer final : public Layer {
 public:
-    explicit ShapeLayer(model::Layer *layerData, VArenaAlloc *allocator);
+    ShapeLayer(model::Layer *layerData, VArenaAlloc *allocator,
+               size_t &contentBudget, size_t &paintBudget);
     DrawableList renderList() final;
     void         buildLayerNode() final;
     bool         resolveKeyPath(LOTKeyPath &keyPath, uint32_t depth,
                                 LOTVariant &value) override;
+    void         render(VPainter *painter, const VRle &mask, const VRle &matteRle,
+                        SurfaceCache &cache) final;
 
 protected:
     void                     preprocessStage(const VRect &clip) final;
@@ -329,7 +337,7 @@ protected:
 
 class NullLayer final : public Layer {
 public:
-    explicit NullLayer(model::Layer *layerData);
+    NullLayer(model::Layer *layerData, size_t &contentBudget);
 
 protected:
     void preprocessStage(const VRect &) final {}
@@ -338,7 +346,7 @@ protected:
 
 class ImageLayer final : public Layer {
 public:
-    explicit ImageLayer(model::Layer *layerData);
+    ImageLayer(model::Layer *layerData, size_t &contentBudget);
     void         buildLayerNode() final;
     DrawableList renderList() final;
 
@@ -372,13 +380,15 @@ class Shape;
 class Group : public Object {
 public:
     Group() = default;
-    explicit Group(model::Group *data, VArenaAlloc *allocator);
-    void addChildren(model::Group *data, VArenaAlloc *allocator);
+    explicit Group(model::Group *data, VArenaAlloc *allocator,
+                   size_t &contentBudget);
+    void addChildren(model::Group *data, VArenaAlloc *allocator,
+                     size_t &contentBudget);
     void update(int frameNo, const VMatrix &parentMatrix, float parentAlpha,
                 const DirtyFlag &flag) override;
     void applyTrim();
-    void processTrimItems(std::vector<Shape *> &list);
-    void processPaintItems(std::vector<Shape *> &list);
+    void processTrimItems(std::vector<Shape *> &list, size_t &paintBudget);
+    void processPaintItems(std::vector<Shape *> &list, size_t &paintBudget);
     void renderList(std::vector<VDrawable *> &list) override;
     Object::Type   type() const final { return Object::Type::Group; }
     const VMatrix &matrix() const { return mMatrix; }
@@ -415,6 +425,8 @@ public:
     bool   staticPath() const { return mStaticPath; }
     void   setParent(Group *parent) { mParent = parent; }
     Group *parent() const { return mParent; }
+    void   setCost(size_t cost) { mCost = cost; }
+    size_t cost() const { return mCost; }
 
 protected:
     virtual void updatePath(VPath &path, int frameNo) = 0;
@@ -432,6 +444,7 @@ private:
     Group *mParent{nullptr};
     VPath  mLocalPath;
     VPath  mTemp;
+    size_t mCost{1};
     int    mFrameNo{-1};
     bool   mDirtyPath{true};
     bool   mStaticPath;
@@ -503,7 +516,8 @@ private:
 class Paint : public Object {
 public:
     Paint(bool staticContent);
-    void addPathItems(std::vector<Shape *> &list, size_t startOffset);
+    void addPathItems(std::vector<Shape *> &list, size_t startOffset,
+                      size_t &paintBudget);
     void update(int frameNo, const VMatrix &parentMatrix, float parentAlpha,
                 const DirtyFlag &flag) override;
     void renderList(std::vector<VDrawable *> &list) final;
@@ -578,13 +592,17 @@ private:
 
 class Trim final : public Object {
 public:
-    explicit Trim(model::Trim *data) : mData(data) {}
+    explicit Trim(model::Trim *data) : mData(data), mModel(data) {}
     void update(int frameNo, const VMatrix &parentMatrix, float parentAlpha,
                 const DirtyFlag &flag) final;
     Object::Type type() const final { return Object::Type::Trim; }
     void         update();
-    void         addPathItems(std::vector<Shape *> &list, size_t startOffset);
+    void         addPathItems(std::vector<Shape *> &list, size_t startOffset,
+                              size_t &paintBudget);
 
+protected:
+    bool resolveKeyPath(LOTKeyPath &keyPath, uint32_t depth,
+                        LOTVariant &value) final;
 private:
     bool pathDirty() const
     {
@@ -602,11 +620,14 @@ private:
     model::Trim *        mData{nullptr};
     VPathMesure          mPathMesure;
     bool                 mDirty{true};
+
+    model::Filter<model::Trim> mModel;
 };
 
 class Repeater final : public Group {
 public:
-    explicit Repeater(model::Repeater *data, VArenaAlloc *allocator);
+    explicit Repeater(model::Repeater *data, VArenaAlloc *allocator,
+                      size_t &contentBudget);
     void update(int frameNo, const VMatrix &parentMatrix, float parentAlpha,
                 const DirtyFlag &flag) final;
     void renderList(std::vector<VDrawable *> &list) final;

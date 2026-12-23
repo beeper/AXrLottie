@@ -54,6 +54,8 @@
 // the parse.
 
 #include <array>
+#include <queue>
+#include <unordered_set>
 
 #include "lottiemodel.h"
 #include "rapidjson/document.h"
@@ -61,6 +63,16 @@
 RAPIDJSON_DIAG_PUSH
 #ifdef __GNUC__
 RAPIDJSON_DIAG_OFF(effc++)
+#endif
+
+#ifdef _WIN32
+#include <windows.h>
+#include <shlwapi.h>
+
+#endif
+
+#ifndef PATH_MAX
+#define PATH_MAX MAX_PATH
 #endif
 
 using namespace rapidjson;
@@ -369,6 +381,7 @@ protected:
     model::Layer *                                   curLayerRef{nullptr};
     std::vector<model::Layer *>                      mLayersToUpdate;
     std::string                                      mDirPath;
+    int                                              mGroupDepth{0};
     void                                             SkipOut(int depth);
 };
 
@@ -636,12 +649,48 @@ model::BlendMode LottieParserImpl::getBlendMode()
 
 void LottieParserImpl::resolveLayerRefs()
 {
+    // Build directed graph: assetId → direct precomp refIds.
+    // Then BFS from each asset to detect if it can reach itself (cycle).
+    std::unordered_set<std::string> cyclicAssets;
+    {
+        std::unordered_map<std::string, std::vector<std::string>> deps;
+        for (const auto &kv : compRef->mAssets) {
+            for (const auto &obj : kv.second->mLayers) {
+                if (obj->type() != model::Object::Type::Layer) continue;
+                auto layer = static_cast<model::Layer *>(obj);
+                if (layer->mLayerType == model::Layer::Type::Precomp &&
+                    layer->mExtra && !layer->mExtra->mPreCompRefId.empty()) {
+                    deps[kv.first].push_back(layer->mExtra->mPreCompRefId);
+                }
+            }
+        }
+        for (const auto &kv : deps) {
+            const std::string &           startId = kv.first;
+            std::unordered_set<std::string> visited;
+            std::queue<std::string>         q;
+            for (const auto &dep : kv.second) q.push(dep);
+            while (!q.empty()) {
+                std::string id = q.front(); q.pop();
+                if (id == startId) { cyclicAssets.insert(startId); break; }
+                if (!visited.insert(id).second) continue;
+                auto it = deps.find(id);
+                if (it != deps.end())
+                    for (const auto &dep : it->second) q.push(dep);
+            }
+        }
+    }
+
     for (const auto &layer : mLayersToUpdate) {
         auto search = compRef->mAssets.find(layer->extra()->mPreCompRefId);
         if (search != compRef->mAssets.end()) {
             if (layer->mLayerType == model::Layer::Type::Image) {
                 layer->extra()->mAsset = search->second;
             } else if (layer->mLayerType == model::Layer::Type::Precomp) {
+                if (cyclicAssets.count(search->first)) {
+                    vWarning << "Circular asset reference detected, ignoring: "
+                             << search->first;
+                    continue;
+                }
                 layer->mChildren = search->second->mLayers;
                 layer->setStatic(layer->isStatic() &&
                                  search->second->isStatic());
@@ -689,10 +738,9 @@ void LottieParserImpl::parseComposition()
         return;
     }
     if (comp->mStartFrame > comp->mEndFrame) {
-        // reversed animation? missing data?
+        // reveresed animation? missing data?
         return;
     }
-
     if (!IsValid()) {
         return;
     }
@@ -797,6 +845,109 @@ static std::string convertFromBase64(const std::string &str)
     return b64decode(b64Data, length);
 }
 
+namespace
+{
+   #ifdef _WIN32
+   std::wstring ToStdWString( const std::string& str )
+   {
+      std::wstring wstr;
+      int          nchars = ::MultiByteToWideChar(CP_UTF8, 0, str.data(), (int)str.length(), 0, 0);
+      if ( nchars > 0 )
+      {
+        wstr.resize( nchars );
+        ::MultiByteToWideChar( CP_UTF8, 0, str.data(), (int)str.length(),
+                               const_cast<wchar_t *>( wstr.c_str() ),
+                                nchars );
+      }
+
+      return wstr;
+   }
+
+   std::string ToStdString( const std::wstring& wstr )
+   {
+       std::string str;
+       int         nchars = ::WideCharToMultiByte( CP_UTF8, 0, wstr.data(), (int)wstr.length(), NULL, NULL, NULL, NULL );
+       if ( nchars > 0 )
+       {
+           str.resize(nchars);
+           ::WideCharToMultiByte( CP_UTF8, 0, wstr.data(), (int)wstr.length(),
+                                  const_cast<char *>(str.c_str()), nchars, NULL, NULL );
+       }
+
+       return str;
+   }
+   #endif
+
+   bool Canonicalize(const char *path, char *resolved_path)
+   {
+#ifdef _WIN32
+       std::wstring wpath = ToStdWString(path);
+       std::replace(wpath.begin(), wpath.end(), L'/', L'\\');
+       if (wpath.empty() || wpath.size() >= MAX_PATH) return false;
+
+       wchar_t wresolved_path[MAX_PATH] = {};
+       if (!PathCanonicalizeW(wresolved_path, wpath.c_str())) return false;
+
+       std::string out = ToStdString(wresolved_path);
+       if (out.size() >= PATH_MAX) return false;
+       return strcpy_s(resolved_path, PATH_MAX, out.c_str()) == 0;
+#else
+       return realpath(path, resolved_path) != nullptr;
+#endif
+   }
+}
+
+static bool isResourcePathSafe(const std::string& baseDir, const std::string& userPath)
+{
+    char resolvedBase[PATH_MAX] = {};
+    char resolvedTarget[PATH_MAX] = {};
+
+    // Resolve base directory
+    if (!Canonicalize(baseDir.c_str(), resolvedBase))
+    {
+
+#ifdef DEBUG_PARSER
+        vWarning << "Error: Cannot resolve base path: " << baseDir.c_str();
+#endif
+        return false;
+    }
+
+    // Resolve target path
+    std::string fullPath = baseDir;
+    #ifdef _WIN32
+    if (!fullPath.empty() && fullPath.back() != '/' && fullPath.back() != '\\') fullPath += '\\';
+    #else
+    if (!fullPath.empty() && fullPath.back() != '/') fullPath += '/';
+    #endif
+    fullPath += userPath;
+
+    if (!Canonicalize(fullPath.c_str(), resolvedTarget)) {
+#ifdef DEBUG_PARSER
+        vWarning << "Error: Cannot resolve target path: " << fullPath.c_str();
+#endif
+        return false;
+    }
+
+    std::string base(resolvedBase);
+    std::string target(resolvedTarget);
+
+    // Ensure target starts with base
+    #ifdef _WIN32
+        const char sep = '\\';
+    #else
+        const char sep = '/';
+    #endif
+    bool result = target.compare(0, base.length(), base) == 0 &&
+         (target.length() == base.length() || target[base.length()] == sep);
+
+    if (!result) {
+#ifdef DEBUG_PARSER
+        vWarning << "Error: Dangerous path blocked: " << fullPath.c_str();
+#endif
+    }
+    return result;
+}
+
 /*
  *  std::to_string() function is missing in VS2017
  *  so this is workaround for windows build
@@ -816,11 +967,10 @@ static std::string toString(const T &value)
  */
 model::Asset *LottieParserImpl::parseAsset()
 {
-
     auto        asset = allocator().make<model::Asset>();
     std::string filename;
     std::string relativePath;
-    bool        embededResource = false;
+    bool        embeddedResource = false;
     EnterObject();
     while (const char *key = NextObjectKey()) {
         if (0 == strcmp(key, "w")) {
@@ -829,11 +979,11 @@ model::Asset *LottieParserImpl::parseAsset()
             asset->mHeight = GetInt();
         } else if (0 == strcmp(key, "p")) { /* image name */
             asset->mAssetType = model::Asset::Type::Image;
-            filename = std::string(GetString());
+            filename = GetStringObject();
         } else if (0 == strcmp(key, "u")) { /* relative image path */
             relativePath = GetStringObject();
         } else if (0 == strcmp(key, "e")) { /* relative image path */
-            embededResource = GetInt();
+            embeddedResource = GetInt();
         } else if (0 == strcmp(key, "id")) { /* reference id*/
             if (PeekType() == kStringType) {
                 asset->mRefId = GetStringObject();
@@ -860,14 +1010,18 @@ model::Asset *LottieParserImpl::parseAsset()
         }
     }
 
-    if (asset->mAssetType == model::Asset::Type::Image) {
-        if (embededResource) {
-            // embeder resource should start with "data:"
-            if (filename.compare(0, 5, "data:") == 0) {
+    if (asset->mAssetType == model::Asset::Type::Image && !filename.empty()) {
+        if (embeddedResource) {
+            // embedded resource should start with "data:"
+            // URL Scheme: "data:[<mediatype>][;base64],<data>"
+            if (filename.compare(0, 5, "data:") == 0 && filename.find(',') != std::string::npos) {
                 asset->loadImageData(convertFromBase64(filename));
             }
         } else {
-            asset->loadImagePath(mDirPath + relativePath + filename);
+            // reject dangerous paths
+            if (isResourcePathSafe(mDirPath, relativePath + filename)) {
+                asset->loadImagePath(mDirPath + relativePath + filename);
+            }
         }
     }
 
@@ -1227,17 +1381,28 @@ model::Object *LottieParserImpl::parseGroupObject()
 {
     auto group = allocator().make<model::Group>();
 
+    bool tooDeep = mGroupDepth >= kMaxModelTreeDepth;
+    if (tooDeep) {
+        vWarning << "Max shape-group nesting depth (" << kMaxModelTreeDepth << ") exceeded, discarding deeper content";
+    }
+
     while (const char *key = NextObjectKey()) {
         if (0 == strcmp(key, "nm")) {
             group->setName(GetString());
         } else if (0 == strcmp(key, "it")) {
+            if (tooDeep) {
+                Skip(key);
+                continue;
+            }
             EnterArray();
+            ++mGroupDepth;
             while (NextArrayValue()) {
                 parseObject(group);
             }
+            --mGroupDepth;
             if (!group->mChildren.empty()
-                && group->mChildren.back()->type()
-                   == model::Object::Type::Transform) {
+                    && group->mChildren.back()->type()
+                            == model::Object::Type::Transform) {
                 group->mTransform =
                     static_cast<model::Transform *>(group->mChildren.back());
                 group->mChildren.pop_back();
@@ -2367,30 +2532,38 @@ public:
 
 #endif
 
+std::shared_ptr<model::Composition> parseImpl(char* input,
+                                              std::string dir_path,
+                                              model::ColorFilter filter)
+{
+    LottieParserImpl obj(input, std::move(dir_path), std::move(filter));
+
+    if (!obj.VerifyType()) {
+        vWarning << "Input data is not Lottie format!";
+        return {};
+    }
+
+    obj.parseComposition();
+    auto composition = obj.composition();
+    if (composition) {
+        composition->processRepeaterObjects();
+        composition->updateStats();
+
+#ifdef LOTTIE_DUMP_TREE_SUPPORT
+        ObjectInspector inspector;
+        inspector.visit(composition.get(), "");
+#endif
+    }
+
+    return composition;
+}
+
 std::shared_ptr<model::Composition> model::parse(char *             str,
+                                                 size_t             length,
                                                  std::string        dir_path,
                                                  model::ColorFilter filter)
 {
-    LottieParserImpl obj(str, std::move(dir_path), std::move(filter));
-
-    if (obj.VerifyType()) {
-        obj.parseComposition();
-        auto composition = obj.composition();
-        if (composition) {
-            composition->processRepeaterObjects();
-            composition->updateStats();
-
-#ifdef LOTTIE_DUMP_TREE_SUPPORT
-            ObjectInspector inspector;
-            inspector.visit(composition.get(), "");
-#endif
-
-            return composition;
-        }
-    }
-
-    vWarning << "Input data is not Lottie format!";
-    return {};
+    return parseImpl(str, std::move(dir_path), std::move(filter));
 }
 
 RAPIDJSON_DIAG_POP
