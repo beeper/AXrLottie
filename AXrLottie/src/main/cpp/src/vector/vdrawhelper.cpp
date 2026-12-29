@@ -100,7 +100,7 @@ public:
     }
 
 protected:
-    uint32_t       maxCacheSize() const { return 60; }
+    uint32_t   maxCacheSize() const { return 60; }
     VCacheData addCacheElement(VCacheKey hash_val, const VGradient &gradient)
     {
         if (mCache.size() == maxCacheSize()) {
@@ -138,6 +138,11 @@ bool VGradientCache::generateGradientColorTable(const VGradientStops &stops,
 
     if (!vCompare(opacity, 1.0f)) alpha = true;
 
+    if (stopCount == 0) {
+        for (int j = 0; j < size; ++j) colorTable[j] = 0;
+        return alpha;
+    }
+
     start = stops.data();
     curr = start;
     if (!curr->second.isOpaque()) alpha = true;
@@ -153,7 +158,7 @@ bool VGradientCache::generateGradientColorTable(const VGradientStops &stops,
         fpos += incr;
     }
 
-    for (i = 0; i < stopCount - 1; ++i) {
+    for (i = 0; i + 1 < stopCount; ++i) {
         curr = (start + i);
         next = (start + i + 1);
         delta = 1 / (next->first - curr->first);
@@ -528,7 +533,7 @@ static void blend_color(size_t size, const VRle::Span *array, void *userData)
 }
 
 // Signature of Process Object
-//  void Pocess(uint32_t* scratchBuffer, size_t x, size_t y, uint8_t cov)
+//  void Pocess(uint* scratchBuffer, size_t x, size_t y, uint8_t cov)
 template <class Process>
 static inline void process_in_chunk(const VRle::Span *array, size_t size,
                                     Process process)

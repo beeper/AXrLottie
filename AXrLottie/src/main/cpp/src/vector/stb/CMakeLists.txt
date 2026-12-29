@@ -2,9 +2,11 @@ if(LOTTIE_MODULE)
     add_library(rlottie-image-loader SHARED
                 stb_image.cpp
                )
-    target_compile_options(rlottie-image-loader PRIVATE
-                           -fvisibility=hidden
-                          )
+    if(NOT MSVC)
+        target_compile_options(rlottie-image-loader PRIVATE
+                               -fvisibility=hidden
+                              )
+    endif()
 
     # Use 16 KB ELF alignment to support devices with page size greater than 4 KB
     target_link_options(rlottie-image-loader PRIVATE "-Wl,-z,max-page-size=16384")
